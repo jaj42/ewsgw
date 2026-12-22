@@ -134,7 +134,13 @@ mode = "passthrough"     # passthrough | stored | both
    - Additions beyond the original sketch: `pop3.idle_timeout` (600), `smtp.idle_timeout` (300), `smtp.auth_require_tls` (false). The default config path is `$EWSGW_CONFIG`, else `$XDG_CONFIG_HOME/ewsgw/config.toml`. `--log-level` overrides `[log] level`.
    - `auth.mode = "both"` means: try the stored accounts first, then fall back to passthrough (to implement in `auth.py`).
    - `resources/` (third-party sources, personal davmail config) is git-ignored.
-2. `backend/base.py`, plus an in-memory `FakeBackend` in `tests/` for front-end tests.
+2. ✅ `backend/base.py`, plus an in-memory `FakeBackend` in `tests/` for front-end tests.
+   - Done. `MailSession` and `Backend` are `runtime_checkable` Protocols. `tests/fake_backend.py` assigns `FakeBackend`/`FakeSession` to the Protocol types, so ty checks that the fake conforms (checked: renaming a method makes ty fail).
+   - `AuthError` subclasses `BackendError`, so front ends can catch `BackendError` for "temporary failure" and handle `AuthError` first where it matters.
+   - `ExchangeCredentials(login, password: Secret, email=None)` lives in `backend/base.py`; `auth.py` will build it. `Secret` compares without its value, so dataclass equality ignores the password: use `creds.fingerprint()` (sha256 of login + password) as the session-pool key.
+   - Additions to the sketch: a `MailSession.email` property (the resolved primary SMTP address, for `--check` and logs), `stable_uid()` (sha1 hex, shared by all back ends) and `MAX_UID_LENGTH = 70`. `MessageRef.handle` is left out of `repr`/equality. `mark_read`/`trash`/`send` take `Sequence`s; an empty sequence is a no-op.
+   - Front ends never close sessions (the back end pools them); `Backend.close()` releases everything.
+   - `FakeBackend`: mailboxes keyed by login, records `inbox`/`trashed`/`sent`/`is_read`, `fail(op)` makes any operation raise. `backend/__init__.py` re-exports the base names; the `{"ews": …}` registry comes in step 5.
 3. `frontend/pop3.py`, tested against FakeBackend.
 4. `frontend/smtp.py`, tested against FakeBackend.
 5. `backend/ews.py`: SMTP-address resolution, session pool, list/fetch/trash/send.

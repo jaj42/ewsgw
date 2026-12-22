@@ -126,7 +126,14 @@ mode = "passthrough"     # passthrough | stored | both
 ```
 
 ## Implementation order
-1. Project skeleton (uv, ruff, ty), `config.py` with validation, `cli.py` with `--check`.
+1. ✅ Project skeleton (uv, ruff, ty), `config.py` with validation, `cli.py` with `--check`.
+   - Done. `--check` validates the config and prints a summary with no secrets. The Exchange login test is added in step 5. Running without `--check` exits 1 ("not implemented yet") until step 6.
+   - Config is strict: unknown keys, wrong types and bad values give `ConfigError` with the dotted key path (for example `pop3.port: must be between 1 and 65535`). Exit code 2 on config errors.
+   - Secrets in `[[account]]`: `exchange_password` / `_file` / `_env` (required, exactly one) and `local_password` / `_file` / `_env` (optional). They are loaded at start-up, and relative files resolve against the config file's directory. They are held in `Secret`, whose repr hides the value. An account without a local password can only be `smtp.default_account` (relay only).
+   - Cross-checks: `stored`/`both` need an account with a local password. `default_account` must exist. `allow_unauthenticated_from` and `require_auth = false` each need `default_account`. At least one front end must be enabled.
+   - Additions beyond the original sketch: `pop3.idle_timeout` (600), `smtp.idle_timeout` (300), `smtp.auth_require_tls` (false). The default config path is `$EWSGW_CONFIG`, else `$XDG_CONFIG_HOME/ewsgw/config.toml`. `--log-level` overrides `[log] level`.
+   - `auth.mode = "both"` means: try the stored accounts first, then fall back to passthrough (to implement in `auth.py`).
+   - `resources/` (third-party sources, personal davmail config) is git-ignored.
 2. `backend/base.py`, plus an in-memory `FakeBackend` in `tests/` for front-end tests.
 3. `frontend/pop3.py`, tested against FakeBackend.
 4. `frontend/smtp.py`, tested against FakeBackend.

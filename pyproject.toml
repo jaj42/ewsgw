@@ -1,0 +1,40 @@
+[project]
+name = "ewsgw"
+version = "0.1.0"
+description = "Lightweight POP3 + SMTP gateway to Microsoft Exchange (EWS)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "aiosmtpd>=1.4.6",
+    "exchangelib>=5.6.1",
+]
+
+[project.scripts]
+ewsgw = "ewsgw.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "C4", "PT"]
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+]

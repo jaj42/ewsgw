@@ -1,0 +1,10 @@
+# reference material (third-party sources, personal davmail config)
+resources/
+# local config may hold secrets
+config.toml
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/

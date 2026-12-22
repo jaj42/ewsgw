@@ -1,0 +1,47 @@
+# ewsgw configuration. Copy to ~/.config/ewsgw/config.toml (or pass -c).
+# Unknown keys are an error, so typos are caught by `ewsgw --check`.
+
+[log]
+level = "INFO"               # DEBUG | INFO | WARNING | ERROR | CRITICAL
+
+[backend]
+type = "ews"
+url = "https://messagerie.aphp.fr/ews/Exchange.asmx"
+auth = "auto"                # auto | ntlm | basic
+session_ttl = 1800           # seconds an Exchange session is reused (0 = no reuse)
+timeout = 120                # HTTP timeout, seconds
+# verify_tls = true          # HTTPS to Exchange (separate from listener TLS)
+# ca_file = "/etc/ssl/certs/my-ca.pem"
+
+[pop3]
+enabled = true
+listen = "127.0.0.1"
+port = 1110
+mark_read_on_retr = false
+delete_action = "trash"      # DELE + QUIT moves to Deleted Items (only option for now)
+idle_timeout = 600           # seconds
+
+[smtp]
+enabled = true
+listen = "127.0.0.1"
+port = 1025
+save_in_sent = true
+require_auth = true
+auth_require_tls = false     # no listener TLS yet, so AUTH must be allowed in clear
+idle_timeout = 300
+# Let a local relay (postfix, dovecot submission) send without AUTH, as default_account:
+# allow_unauthenticated_from = ["127.0.0.1", "::1"]
+# default_account = "me"
+
+[auth]
+# passthrough: POP3/SMTP credentials are sent to Exchange as-is (davmail behaviour)
+# stored:      clients log in with a local account below, mapped to stored Exchange credentials
+# both:        try stored accounts first, then passthrough
+mode = "passthrough"
+
+# [[account]]
+# name = "me"                                    # local login for POP3/SMTP clients
+# local_password_env = "EWSGW_LOCAL_PW"          # or local_password / local_password_file
+# exchange_login = "userid@WPROD"
+# exchange_password_file = "~/.config/ewsgw/pw"  # or exchange_password / exchange_password_env
+# email = "first.last@aphp.fr"                   # optional, skips ResolveNames

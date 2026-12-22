@@ -6,7 +6,7 @@ davmail (Java, written in the 2000s) currently sits between Exchange (`https://m
 - SMTP relay for sending.
 - Config in a clean TOML file.
 - No TLS for now, but adding it later should be a few lines.
-- Room for later additions: an LDAP front end and other Exchange back ends (Graph, ActiveSync).
+- Room for later additions: an LDAP front end, a read-only CalDAV front end, and other Exchange back ends (Graph, ActiveSync). See "Later (nice to have)".
 
 What I checked: the davmail POP3/SMTP code (`davmail/pop/PopConnection.java`, `davmail/smtp/SmtpConnection.java`, `exchange/ExchangeSession.java` `sendMessage`, `ews/EwsExchangeSession.java`), the user's `davmail.properties`, and exchangelib 5.6.1 (`resources/exchangelib`).
 
@@ -41,7 +41,7 @@ src/ewsgw/
     base.py               # Frontend Protocol: async start(), async stop(); shared listener config (host, port, ssl)
     pop3.py               # own asyncio POP3 server
     smtp.py               # aiosmtpd-based SMTP relay
-    __init__.py           # registry: {"pop3", "smtp"}; later "ldap", maybe "imap"
+    __init__.py           # registry: {"pop3", "smtp"}; later "ldap", "caldav", maybe "imap"
 tests/
 ```
 
@@ -145,6 +145,28 @@ mode = "passthrough"     # passthrough | stored | both
 4. `frontend/smtp.py`, tested against FakeBackend.
 5. `backend/ews.py`: SMTP-address resolution, session pool, list/fetch/trash/send.
 6. `server.py` wiring, signal handling, systemd unit, README with FDM and dovecot/postfix snippets.
+
+## Later (nice to have)
+Not part of steps 1–6. Each one is a new front end in the registry plus a new backend Protocol. POP3/SMTP stay untouched.
+
+### LDAP front end
+- Address-book lookups (GAL) for mail clients. Adds `search_people()` to the backend, using EWS ResolveNames (`Protocol.resolve_names`).
+
+### CalDAV front end (read-only)
+- Goal: see the Exchange calendar in CalDAV clients (khal/vdirsyncer, Thunderbird, DAVx⁵). No writes: PUT/DELETE answer `403`. davmail's CalDAV is two-way; that is deliberately out of scope.
+- **Backend**: a `CalendarSession` Protocol next to `MailSession`, served from the same pooled `Account`:
+  - `list_events(start, end)`: `account.calendar.view(start, end)` (`folders/collections.py:94`). Exchange expands recurring events itself.
+  - `changes(sync_state)`: `sync_items` (`folders/collections.py:472`). Gives the collection CTag / `sync-collection` token, so clients only fetch what changed.
+  - `get_ics(uid)`: builds a VCALENDAR from the typed `CalendarItem` fields (`uid`, `start`/`end`, `is_all_day`, `location`, `body`, `organizer`, attendees, `recurrence` → RRULE, `deleted_occurrences` → EXDATE, `modified_occurrences` → RECURRENCE-ID overrides). Windows time zone ids go through `EWSTimeZone.from_ms_id`. ETag = EWS `changekey`. Fallback if that turns out lossy: clean up the item's `mime_content`, as davmail does.
+- **iCalendar**: exchangelib has no iCalendar support. Add the `icalendar` dependency (only needed when CalDAV is enabled).
+- **Front end** (`frontend/caldav.py`): a small HTTP/1.1 server, either `aiohttp` or hand-rolled on asyncio like POP3. HTTP Basic auth through `CredentialResolver`. Supported WebDAV subset:
+  - `OPTIONS`, and `/.well-known/caldav` redirecting to the principal
+  - `PROPFIND` depth 0/1 on the principal, the calendar home and the calendar (current-user-principal, calendar-home-set, resourcetype, getctag, getetag, supported-calendar-component-set)
+  - `REPORT` calendar-query (time-range), calendar-multiget, sync-collection
+  - `GET` of single events. XML is handled with ElementTree.
+- **Config**: a `[caldav]` section (enabled, listen, port, `past_days` like davmail's `caldavPastDelay`, idle_timeout). TLS hook as for POP3.
+- **Tests**: FakeBackend calendar data. Unit tests for fields → iCalendar (recurrence, all-day, time zones, exceptions). Each REPORT/PROPFIND checked against recorded requests from vdirsyncer and Thunderbird.
+- Size: roughly POP3 + SMTP together. Two-way support later would mostly mean the reverse iCalendar → `CalendarItem` mapping (`save(send_meeting_invitations=...)`, `accept`/`decline` already exist in exchangelib).
 
 ## Verification
 - `uv run ruff check && uv run ruff format --check && uv run ty check && uv run pytest`. All four must pass at each step. Tests use stdlib `poplib` and `smtplib` clients (run via `asyncio.to_thread`) against the real listeners with FakeBackend. They cover:

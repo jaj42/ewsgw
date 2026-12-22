@@ -19,6 +19,7 @@ from ewsgw.backend import (
     MessageRef,
     stable_uid,
 )
+from ewsgw.backend.mime import add_hidden_recipients
 
 
 @dataclass
@@ -95,6 +96,8 @@ class FakeSession:
 
     async def send(self, mime: bytes, rcpt_to: Sequence[str], save_copy: bool) -> None:
         self._backend.check("send")
+        # Like a real back end: envelope-only recipients become Bcc.
+        mime = add_hidden_recipients(mime, rcpt_to)
         self._mailbox.sent.append(SentMessage(mime, list(rcpt_to), save_copy))
 
 

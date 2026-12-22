@@ -64,6 +64,9 @@ def setup_logging(level: str) -> None:
     if level == "DEBUG":
         for noisy in ("exchangelib", "urllib3", "requests_ntlm"):
             logging.getLogger(noisy).setLevel(logging.INFO)
+    # aiosmtpd logs every connection, command and peer at INFO; ewsgw.smtp logs what matters.
+    if level != "DEBUG":
+        logging.getLogger("mail.log").setLevel(logging.WARNING)
 
 
 def describe(cfg: Config) -> list[str]:

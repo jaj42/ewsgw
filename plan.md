@@ -151,7 +151,13 @@ mode = "passthrough"     # passthrough | stored | both
    - The last fetched message is cached for the session, so TOP followed by RETR fetches it once.
    - `stop()` closes the listener and cancels open sessions without UPDATE, so nothing is deleted.
    - Tests use `poplib` and raw sockets. Beyond the plan's list they also cover pipelining, state errors, the lock, idle timeout, shutdown, stored accounts and errors after login. They pass on Python 3.11 and 3.12.
-4. `frontend/smtp.py`, tested against FakeBackend.
+4. ✅ `frontend/smtp.py`, tested against FakeBackend.
+   - Done. `SmtpServer(cfg, backend, resolver, *, ssl, starttls, hostname, auth_failure_delay)`: one aiosmtpd `SMTP` protocol per connection, served with `loop.create_server`. `ssl` = SMTPS, `starttls` = aiosmtpd `tls_context` (TLS hooks, unused for now). The hostname defaults to `socket.gethostname()`, because aiosmtpd's `getfqdn()` can block on DNS.
+   - aiosmtpd's `authenticator` callback is synchronous, so it only passes the parsed `LoginPassword` through. A subclass wraps the built-in `auth_PLAIN`/`auth_LOGIN` and does the async check (`CredentialResolver` + `backend.open`). The session is kept on `session.auth_data` and used for every message of the connection. Replies: `535 5.7.8` for bad credentials (after `auth_failure_delay`), `454 4.7.0` when Exchange is down.
+   - aiosmtpd's own `auth_required` is off. `handle_MAIL` enforces the policy instead: an authenticated client sends as itself; otherwise `require_auth = false` or a peer in `allow_unauthenticated_from` sends as `default_account` (IPv4-mapped IPv6 handled); anyone else gets `530 5.7.0`. The default account's session is opened at DATA (the back end pools it).
+   - `handle_DATA` passes `envelope.original_content` (CRLF, dot-unstuffed, untouched) and `rcpt_tos` to `send`. Any `BackendError` (including `AuthError`) gives `451 4.3.0`, and the connection goes on.
+   - Bcc injection lives in `backend/mime.py` (`add_hidden_recipients`), for the EWS back end to call in step 5. It edits raw bytes: extends an existing (possibly empty or folded) Bcc header, or adds one at the end of the header block, keeping the message's line endings. `FakeSession.send` applies it too, as a real back end would. Not ported from davmail: `Resent-*` header conversion and duplicate-send detection.
+   - aiosmtpd closes idle connections (`idle_timeout`) without a `421`. `stop()` aborts open connections. A quiet `Session` subclass avoids aiosmtpd's deprecation warning on every AUTH; `cli.setup_logging` sets aiosmtpd's `mail.log` logger to WARNING unless the level is DEBUG.
 5. `backend/ews.py`: SMTP-address resolution, session pool, list/fetch/trash/send.
 6. `server.py` wiring, signal handling, systemd unit, README with FDM and dovecot/postfix snippets.
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import getpass
 import logging
 import os
 import sys
@@ -10,6 +12,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
+from .auth import CredentialResolver
+from .backend import AuthError, BackendError, ExchangeCredentials, create_backend
 from .config import Config, ConfigError, load_config, log_level
 
 log = logging.getLogger("ewsgw")
@@ -41,7 +45,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--check",
         action="store_true",
-        help="validate the configuration and exit",
+        help="validate the configuration, test the Exchange login of every [[account]], and exit",
+    )
+    p.add_argument(
+        "--user",
+        metavar="LOGIN",
+        help="with --check: also test this Exchange login (passthrough); asks for the password",
+    )
+    p.add_argument(
+        "--no-login",
+        action="store_true",
+        help="with --check: only validate the configuration, do not contact Exchange",
     )
     p.add_argument(
         "--log-level",
@@ -107,6 +121,42 @@ def describe(cfg: Config) -> list[str]:
     return lines
 
 
+async def check_logins(cfg: Config, targets: Sequence[tuple[str, ExchangeCredentials]]) -> bool:
+    """Log in with each set of credentials and count the inbox. True if all worked."""
+    backend = create_backend(cfg.backend)
+    ok = True
+    try:
+        for label, creds in targets:
+            try:
+                session = await backend.open(creds)
+                refs = await session.list_inbox()
+            except AuthError as e:
+                print(f"login:   {label}: refused: {e}")
+                ok = False
+            except BackendError as e:
+                print(f"login:   {label}: failed: {e}")
+                ok = False
+            else:
+                print(f"login:   {label} -> {session.email} ({len(refs)} message(s) in inbox)")
+    finally:
+        await backend.close()
+    return ok
+
+
+def login_targets(cfg: Config, user: str | None) -> list[tuple[str, ExchangeCredentials]]:
+    resolver = CredentialResolver(cfg.auth.mode, cfg.accounts)
+    targets = [
+        (f"{a.name!r} ({a.exchange_login})", resolver.for_account(a.name)) for a in cfg.accounts
+    ]
+    if user is not None:
+        password = getpass.getpass(f"Exchange password for {user}: ")
+        creds = CredentialResolver("passthrough").resolve(user, password)
+        if creds is None:
+            raise ValueError("an empty login or password cannot be tested")
+        targets.append((user, creds))
+    return targets
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     config_path: Path = args.config or default_config_path()
@@ -122,9 +172,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.check:
         for line in describe(cfg):
             print(line)
-        # TODO(step 5): log in to Exchange, print resolved SMTP address + inbox count.
         print("config OK")
-        return EXIT_OK
+        if args.no_login:
+            return EXIT_OK
+        try:
+            targets = login_targets(cfg, args.user)
+        except ValueError as e:
+            print(f"ewsgw: {e}", file=sys.stderr)
+            return EXIT_ERROR
+        if not targets:
+            print("login:   no [[account]] to test; use --user LOGIN to test a passthrough login")
+            return EXIT_OK
+        return EXIT_OK if asyncio.run(check_logins(cfg, targets)) else EXIT_ERROR
 
     # TODO(step 6): start the server.
     log.error("the server is not implemented yet; only --check is available")

@@ -27,7 +27,7 @@ exchange_login = "user@WPROD"
 exchange_password = "hunter2"
 """,
     )
-    assert main(["-c", str(path), "--check"]) == EXIT_OK
+    assert main(["-c", str(path), "--check", "--no-login"]) == EXIT_OK
     out = capsys.readouterr().out
     assert URL in out
     assert "account: 'me' -> user@WPROD" in out

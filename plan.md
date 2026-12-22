@@ -141,7 +141,16 @@ mode = "passthrough"     # passthrough | stored | both
    - Additions to the sketch: a `MailSession.email` property (the resolved primary SMTP address, for `--check` and logs), `stable_uid()` (sha1 hex, shared by all back ends) and `MAX_UID_LENGTH = 70`. `MessageRef.handle` is left out of `repr`/equality. `mark_read`/`trash`/`send` take `Sequence`s; an empty sequence is a no-op.
    - Front ends never close sessions (the back end pools them); `Backend.close()` releases everything.
    - `FakeBackend`: mailboxes keyed by login, records `inbox`/`trashed`/`sent`/`is_read`, `fail(op)` makes any operation raise. `backend/__init__.py` re-exports the base names; the `{"ews": …}` registry comes in step 5.
-3. `frontend/pop3.py`, tested against FakeBackend.
+3. ✅ `frontend/pop3.py`, tested against FakeBackend.
+   - Done, together with `auth.py` (`CredentialResolver`) and `frontend/base.py` (the `Frontend` Protocol: `name`, `start()`, `stop()`, `addresses`; the last one is for port 0 in tests).
+   - `CredentialResolver.resolve(login, password)` returns `ExchangeCredentials` or `None` (refused locally). `stored` compares local passwords with `hmac.compare_digest`. `both`: an account name with the right local password wins, anything else is passed through. Passthrough sets `email` only if the login looks like an address (`x@y.tld`, so `userid@WPROD` does not). `for_account(name)` is for `smtp.default_account`.
+   - Per-mailbox lock (RFC 1939 maildrop lock), keyed by the session's primary SMTP address: a second login while one session is in TRANSACTION gets `-ERR [IN-USE]`. The lock is released at QUIT, on disconnect and on timeout.
+   - Response codes from RFC 2449/3206: `[AUTH]` for bad credentials (after a 1 s delay, `auth_failure_delay`), `[SYS/TEMP]` for back-end errors, `[IN-USE]`. CAPA lists USER, TOP, UIDL, PIPELINING, RESP-CODES, AUTH-RESP-CODE, IMPLEMENTATION.
+   - A failed `list_inbox` after PASS leaves the session in AUTHORIZATION. A failed fetch gives `-ERR` and the session goes on. If `trash` fails at QUIT, the reply is `-ERR` and the messages stay in the inbox. A failed `mark_read` is only logged.
+   - Command lines are capped at 1024 octets (`-ERR line too long`, then the connection is closed). Commands are decoded as UTF-8, falling back to Latin-1. PASS is never logged.
+   - The last fetched message is cached for the session, so TOP followed by RETR fetches it once.
+   - `stop()` closes the listener and cancels open sessions without UPDATE, so nothing is deleted.
+   - Tests use `poplib` and raw sockets. Beyond the plan's list they also cover pipelining, state errors, the lock, idle timeout, shutdown, stored accounts and errors after login. They pass on Python 3.11 and 3.12.
 4. `frontend/smtp.py`, tested against FakeBackend.
 5. `backend/ews.py`: SMTP-address resolution, session pool, list/fetch/trash/send.
 6. `server.py` wiring, signal handling, systemd unit, README with FDM and dovecot/postfix snippets.

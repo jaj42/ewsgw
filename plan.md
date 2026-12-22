@@ -1,0 +1,145 @@
+# ewsgw: a lightweight Python Exchange gateway (POP3 + SMTP over EWS)
+
+## Context
+davmail (Java, written in the 2000s) currently sits between Exchange (`https://messagerie.aphp.fr/ews/Exchange.asmx`, EWS mode) and the local mail setup: FDM pulls over POP3 and hands mail to dovecot-lda, and outgoing mail is relayed through davmail SMTP. The goal is a small, modern, async Python daemon that does only what is needed:
+- POP3 for fetching (no IMAP: the standard library has no IMAP *server*, and writing one is a large job for a feature nobody uses).
+- SMTP relay for sending.
+- Config in a clean TOML file.
+- No TLS for now, but adding it later should be a few lines.
+- Room for later additions: an LDAP front end and other Exchange back ends (Graph, ActiveSync).
+
+What I checked: the davmail POP3/SMTP code (`davmail/pop/PopConnection.java`, `davmail/smtp/SmtpConnection.java`, `exchange/ExchangeSession.java` `sendMessage`, `ews/EwsExchangeSession.java`), the user's `davmail.properties`, and exchangelib 5.6.1 (`resources/exchangelib`).
+
+## Decisions
+- **Exchange access**: depend on **exchangelib** rather than writing EWS SOAP calls with httpx. exchangelib already handles NTLM/Basic auth, server-version detection, MIME content, CreateItem with SendAndSaveCopy, and move-to-trash. It is synchronous (`requests`), so every backend call runs through `asyncio.to_thread`, behind an async interface. If it ever becomes a bottleneck, only `backend/ews.py` would be swapped for an httpx version.
+- **Credentials**: two modes, chosen per account.
+  - *passthrough* (davmail behaviour): the POP3 USER/PASS or SMTP AUTH credentials are used for EWS.
+  - *stored*: a local login maps to Exchange credentials kept in the config. Passwords can be given as `password`, `password_file` or `password_env`.
+- **Login `userid@WPROD`**: given as-is to exchangelib `Credentials`, which accepts UPN and `DOMAIN\user` forms. The auth type is configurable (`auto` | `ntlm` | `basic`); `auto` uses exchangelib's own probing. exchangelib needs the primary SMTP address:
+  - use the configured `email` override if there is one;
+  - else, if the login looks like a real email address, use it;
+  - else call EWS **ResolveNames** on the user id (`Protocol.resolve_names`, `exchangelib/protocol.py:541`). The result is cached for each login.
+- **POP3 DELE**: marks the message only; at QUIT (UPDATE state, RFC 1939) the marked messages are **moved to Deleted Items**. RSET clears the marks. This is a deliberate change from davmail, which moves the message at DELE time.
+- **Python ≥3.11** (stdlib `tomllib`), managed with **uv**, src layout. Runtime dependencies: `exchangelib`, `aiosmtpd`. Dev dependencies: `pytest`, `pytest-asyncio`, `ruff`, `ty`.
+- **Typing**: full type hints throughout, with `ty` as the type checker (configured in `[tool.ty]` in pyproject). `typing.Protocol` defines the backend/front-end contracts, so ty checks that every new backend implements them. exchangelib ships no type stubs; any untyped calls stay inside `backend/ews.py`, behind the typed `MailSession` interface. Add a `py.typed` marker.
+
+## Layout
+```
+pyproject.toml            # [project.scripts] ewsgw = "ewsgw.cli:main"
+config.example.toml
+contrib/ewsgw.service     # systemd unit
+src/ewsgw/
+  cli.py                  # argparse: -c/--config, --check (validate config + test login); logging setup
+  config.py               # tomllib -> frozen dataclasses, validation, secret loading
+  server.py               # builds backend + front ends, runs listeners, SIGTERM/SIGINT graceful stop
+  auth.py                 # CredentialResolver: client login -> ExchangeCredentials (passthrough/stored)
+  backend/
+    base.py               # Backend / MailSession Protocols, MessageRef, AuthError, BackendError
+    ews.py                # exchangelib implementation + session pool
+    __init__.py           # registry: {"ews": EwsBackend}; later "graph", "activesync"
+  frontend/
+    base.py               # Frontend Protocol: async start(), async stop(); shared listener config (host, port, ssl)
+    pop3.py               # own asyncio POP3 server
+    smtp.py               # aiosmtpd-based SMTP relay
+    __init__.py           # registry: {"pop3", "smtp"}; later "ldap", maybe "imap"
+tests/
+```
+
+### Backend abstraction (`backend/base.py`): the protocol-agnostic seam
+```python
+@dataclass(frozen=True) class MessageRef: uid: str; size: int; handle: object  # handle = backend id
+class MailSession(Protocol):
+    async def list_inbox(self) -> list[MessageRef]
+    async def fetch(self, ref: MessageRef) -> bytes          # raw RFC 5322
+    async def mark_read(self, refs) -> None
+    async def trash(self, refs) -> None
+    async def send(self, mime: bytes, rcpt_to: list[str], save_copy: bool) -> None
+class Backend(Protocol):
+    async def open(self, creds: ExchangeCredentials) -> MailSession   # raises AuthError
+    async def close(self) -> None
+```
+The front ends only ever use these calls, so a Graph backend later (with httpx and OAuth2; exchangelib also supports OAuth2) is just a new module plus a `backend = "graph"` setting. LDAP would add a `search_people()` method to the backend.
+
+### EWS backend (`backend/ews.py`)
+- `Configuration(service_endpoint=url, credentials=Credentials(login, pw), auth_type=...)`, then `Account(primary_smtp_address, config=..., autodiscover=False, access_type=DELEGATE)`.
+- **Session pool**: key = (login, sha256(password)), with a TTL (default 30 min). This avoids re-detecting the server version and repeating the NTLM handshake every time FDM polls. An `AuthError` evicts the entry.
+- `list_inbox`: `account.inbox.all().only("id", "changekey", "size")`. Paging is handled by exchangelib.
+  - **UID**: EWS ItemIds are about 150 characters, but RFC 1939 caps UIDs at 70. So the UID is `sha1(item.id)` in hex (40 characters), and the session maps it back to the ItemId.
+- `fetch`: `account.fetch(ids=[...], only_fields=["mime_content"])`, line endings normalized to CRLF.
+- `trash`: bulk `account.bulk_move`/`bulk_delete(delete_type=MOVE_TO_DELETED_ITEMS)`. `mark_read`: `bulk_update` of `is_read`.
+- `send`: if any RCPT TO address is missing from To/Cc/Bcc, add a `Bcc:` header line to the raw bytes (as davmail does), without re-serializing the message. Then `Message(account=..., folder=account.sent, mime_content=raw).send_and_save()`, or `.send()` if `save_in_sent=false`. Like davmail, `multipart/report` messages get ItemClass `REPORT.IPM.Note.IPNRN`.
+- Every exchangelib call is wrapped in `asyncio.to_thread`. exchangelib errors are mapped to `AuthError` (`UnauthorizedError`, `ErrorNonExistentMailbox`) or `BackendError`.
+
+### POP3 front end (`frontend/pop3.py`)
+- `asyncio.start_server(handler, host, port, ssl=ssl_ctx)`. The `ssl=` argument is the TLS hook: `None` for now, and later a `tls = { cert, key }` table plus STLS support.
+- States AUTHORIZATION → TRANSACTION → UPDATE. Commands: CAPA, USER, PASS (passwords may contain spaces), STAT, LIST [n], UIDL [n], RETR, TOP n m, DELE, RSET, NOOP, QUIT.
+- The inbox is listed once, right after PASS, which gives a stable message list for the session as RFC 1939 requires.
+- Output uses dot-stuffing and multi-line terminators. TOP sends the headers plus n body lines.
+- Options: `mark_read_on_retr` (default false, like `popMarkReadOnRetr`), `idle_timeout`.
+- Known limit: the LIST size is the EWS `Size` (approximate), the same as in davmail. FDM accepts this.
+
+### SMTP front end (`frontend/smtp.py`)
+- `aiosmtpd.smtp.SMTP` served with `loop.create_server` on the main loop (not `Controller`, which starts its own thread).
+- `auth_required=True`, `auth_require_tls=False` (configurable), AUTH PLAIN and LOGIN.
+  - The `authenticator` callback resolves credentials and opens a backend session, which is stored on `session.auth_data`.
+  - Optional `allow_unauthenticated_from = ["127.0.0.1"]` together with a stored `default_account`, so a local relay (postfix/dovecot submission) can send without AUTH.
+- `handle_DATA` calls `mail_session.send(envelope.original_content, envelope.rcpt_tos, save_in_sent)` and replies `250`, or `451 …` on failure.
+- TLS hook: aiosmtpd's `tls_context`/`require_starttls`.
+
+### Config (`config.example.toml`)
+```toml
+[log]
+level = "INFO"
+
+[backend]
+type = "ews"
+url = "https://messagerie.aphp.fr/ews/Exchange.asmx"
+auth = "auto"            # auto | ntlm | basic
+session_ttl = 1800
+timeout = 120
+# verify_tls = true / ca_file = "..."   (HTTPS to Exchange; separate from listener TLS)
+
+[pop3]
+enabled = true
+listen = "127.0.0.1"
+port = 1110
+mark_read_on_retr = false
+delete_action = "trash"  # fixed for now; field reserved for later options
+
+[smtp]
+enabled = true
+listen = "127.0.0.1"
+port = 1025
+save_in_sent = true
+require_auth = true
+# allow_unauthenticated_from = ["127.0.0.1"]; default_account = "me"
+
+[auth]
+mode = "passthrough"     # passthrough | stored | both
+
+# [[account]]            # used by stored/both
+# name = "me"            # local login for POP3/SMTP clients
+# local_password_env = "EWSGW_LOCAL_PW"
+# exchange_login = "userid@WPROD"
+# exchange_password_file = "~/.config/ewsgw/pw"
+# email = "first.last@aphp.fr"   # optional, skips ResolveNames
+```
+
+## Implementation order
+1. Project skeleton (uv, ruff, ty), `config.py` with validation, `cli.py` with `--check`.
+2. `backend/base.py`, plus an in-memory `FakeBackend` in `tests/` for front-end tests.
+3. `frontend/pop3.py`, tested against FakeBackend.
+4. `frontend/smtp.py`, tested against FakeBackend.
+5. `backend/ews.py`: SMTP-address resolution, session pool, list/fetch/trash/send.
+6. `server.py` wiring, signal handling, systemd unit, README with FDM and dovecot/postfix snippets.
+
+## Verification
+- `uv run ruff check && uv run ruff format --check && uv run ty check && uv run pytest`. All four must pass at each step. Tests use stdlib `poplib` and `smtplib` clients (run via `asyncio.to_thread`) against the real listeners with FakeBackend. They cover:
+  - POP3: full session, UIDL length ≤ 70, dot-stuffing round-trip, TOP, DELE+RSET, DELE+QUIT reaching `trash`, bad-password `-ERR`.
+  - SMTP: AUTH PLAIN/LOGIN, refused without AUTH, Bcc added for hidden recipients, backend error giving `451`.
+- Unit tests for config parsing errors and for the Bcc header injection.
+- Live test against Exchange:
+  - `ewsgw --check -c config.toml` logs in and prints the resolved SMTP address and inbox count.
+  - `python -m poplib`-style script, or `fdm -kv -a ewsgw fetch` with `keep` so nothing is deleted at first.
+  - `swaks --server 127.0.0.1:1025 --auth PLAIN --au userid@WPROD --to self@…` and check the message arrives and shows up in Sent Items.
+- Run alongside davmail on different ports before switching FDM over.

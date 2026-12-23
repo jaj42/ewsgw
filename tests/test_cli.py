@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import socket
 from pathlib import Path
 
 import pytest
@@ -46,9 +47,16 @@ def test_missing_config(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert "no such file" in capsys.readouterr().err
 
 
-def test_run_not_implemented(tmp_path: Path) -> None:
-    path = write(tmp_path, f'[backend]\nurl = "{URL}"\n')
-    assert main(["-c", str(path)]) == EXIT_ERROR
+def test_run_cannot_bind(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+        path = write(
+            tmp_path, f'[backend]\nurl = "{URL}"\n[pop3]\nport = {port}\n[smtp]\nenabled = false\n'
+        )
+        assert main(["-c", str(path)]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "cannot start" in err
+    assert str(port) in err
 
 
 def test_default_config_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

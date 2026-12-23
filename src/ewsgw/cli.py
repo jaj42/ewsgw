@@ -1,4 +1,4 @@
-"""Command-line entry point: ``ewsgw [-c CONFIG] [--check]``."""
+"""Command-line entry point: ``ewsgw [-c CONFIG]`` serves, ``--check`` tests the setup."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from . import __version__
 from .auth import CredentialResolver
 from .backend import AuthError, BackendError, ExchangeCredentials, create_backend
 from .config import Config, ConfigError, load_config, log_level
+from .server import run
 
 log = logging.getLogger("ewsgw")
 
@@ -188,9 +189,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return EXIT_OK
         return EXIT_OK if asyncio.run(check_logins(cfg, targets)) else EXIT_ERROR
 
-    # TODO(step 6): start the server.
-    log.error("the server is not implemented yet; only --check is available")
-    return EXIT_ERROR
+    try:
+        asyncio.run(run(cfg))
+    except OSError as e:
+        log.error("cannot start: %s", e)
+        return EXIT_ERROR
+    return EXIT_OK
 
 
 if __name__ == "__main__":

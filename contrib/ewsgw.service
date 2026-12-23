@@ -1,0 +1,45 @@
+# System service, for an install in /opt/ewsgw and a config in /etc/ewsgw (see README.md).
+[Unit]
+Description=POP3 + SMTP gateway to Microsoft Exchange
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=ewsgw
+Group=ewsgw
+ExecStart=/opt/ewsgw/bin/ewsgw -c /etc/ewsgw/config.toml
+# For *_password_env settings:
+#EnvironmentFile=/etc/ewsgw/env
+Restart=on-failure
+RestartSec=10
+# Exit code 2 = invalid configuration: restarting does not help.
+RestartPreventExitStatus=2
+# On stop, messages being sent get 30 s to finish.
+TimeoutStopSec=60
+
+NoNewPrivileges=yes
+# To listen on ports below 1024, use CAP_NET_BIND_SERVICE here and in AmbientCapabilities=.
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

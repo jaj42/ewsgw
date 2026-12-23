@@ -1,1 +1,125 @@
 # ewsgw
+
+A small gateway that gives standard mail tools access to a Microsoft Exchange mailbox through EWS:
+
+- **POP3** to fetch the inbox (deleted messages go to Deleted Items)
+- **SMTP** to send, with a copy in Sent Items
+
+It covers the parts of [davmail](https://davmail.sourceforge.net/) needed for fetching and sending mail.
+Python 3.11 or later.
+
+**The listeners have no TLS yet**: passwords and mail cross them in clear text. Keep them on `127.0.0.1`.
+The connection to Exchange uses HTTPS.
+
+## Quick start
+
+```sh
+mkdir -p ~/.config/ewsgw
+cp config.example.toml ~/.config/ewsgw/config.toml    # then edit it
+uv run ewsgw --check --user userid@WPROD              # test the config and the Exchange login
+uv run ewsgw                                          # serve; Ctrl-C stops
+```
+
+All settings are described in `config.example.toml`. Use another file with `-c FILE` or `$EWSGW_CONFIG`.
+
+There are two ways to log in, set by `[auth] mode` (`both` allows either):
+
+- `passthrough`: clients send their Exchange login and password.
+- `stored`: clients use a local name and password from an `[[account]]` section, which holds the Exchange credentials.
+
+`--check` tests every `[[account]]`, plus the login given with `--user`. Add `--no-login` to validate the file only.
+
+## Run as a system service
+
+```sh
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin ewsgw
+sudo python3 -m venv /opt/ewsgw
+sudo /opt/ewsgw/bin/pip install .
+sudo install -d -m 750 -g ewsgw /etc/ewsgw
+sudo install -m 640 -g ewsgw config.example.toml /etc/ewsgw/config.toml    # then edit it
+sudo -u ewsgw /opt/ewsgw/bin/ewsgw --check -c /etc/ewsgw/config.toml
+sudo install -m 644 contrib/ewsgw.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now ewsgw
+journalctl -u ewsgw -f
+```
+
+The service cannot read `/home`, so keep password files in `/etc/ewsgw` (`root:ewsgw`, mode 640).
+
+On SIGTERM or SIGINT, ewsgw waits up to 30 s for messages being sent. A second signal kills it at once.
+POP3 sessions are closed without applying their deletions.
+
+Exit codes: 0 = stopped normally, 1 = error (for example, a port in use), 2 = invalid configuration.
+
+## Client configuration
+
+These snippets have not been tested against ewsgw yet.
+
+### Fetch with fdm, deliver with dovecot-lda
+
+`~/.fdm.conf` (mode 600). `dovecot-lda` may be in `/usr/lib/dovecot` on your system.
+
+```
+action "inbox" pipe "/usr/libexec/dovecot/dovecot-lda"
+
+account "exchange" pop3 server "127.0.0.1" port 1110
+    user "userid@WPROD" pass "secret"
+    new-only cache "~/.fdm.exchange.cache" keep
+
+match all action "inbox"
+```
+
+With `keep`, mail stays in the Exchange inbox, and the cache avoids fetching it twice. Once you trust the
+setup, remove the `new-only … keep` line: fetched mail then moves to Deleted Items.
+
+Only one POP3 session per mailbox can be open at a time. A second one gets `-ERR [IN-USE]`.
+
+### Send with postfix
+
+`/etc/postfix/main.cf`:
+
+```
+relayhost = [127.0.0.1]:1025
+smtp_sasl_auth_enable = yes
+smtp_sasl_password_maps = hash:/etc/postfix/sasl_passwd
+smtp_sasl_security_options = noanonymous
+```
+
+`/etc/postfix/sasl_passwd` (mode 600, then run `postmap /etc/postfix/sasl_passwd`):
+
+```
+[127.0.0.1]:1025 userid@WPROD:secret
+```
+
+If your postfix has no `hash` support, use `lmdb:` instead.
+
+To send without AUTH, drop the `smtp_sasl_*` lines and let ewsgw use a stored account:
+
+```toml
+[smtp]
+allow_unauthenticated_from = ["127.0.0.1", "::1"]
+default_account = "me"
+```
+
+Every local user can then send as that account.
+
+### Send with dovecot submission
+
+```
+protocols = $protocols submission
+submission_relay_host = 127.0.0.1
+submission_relay_port = 1025
+submission_relay_ssl = no
+submission_relay_user = userid@WPROD
+submission_relay_password = secret
+```
+
+This is dovecot 2.3 syntax. In 2.4, use `protocols { submission = yes }` for the first line.
+
+## Development
+
+```sh
+uv run ruff check && uv run ruff format --check && uv run ty check && uv run pytest
+```
+
+`plan.md` has the design and the roadmap.

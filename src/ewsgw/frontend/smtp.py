@@ -20,10 +20,12 @@ TLS hooks: ``ssl`` wraps the listener (SMTPS), ``starttls`` enables STARTTLS.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import logging
 import socket
 import ssl as ssl_
+from collections.abc import Generator
 from dataclasses import dataclass
 from typing import Any
 
@@ -41,6 +43,7 @@ log = logging.getLogger("ewsgw.smtp")
 CODE_AUTH_REQUIRED = "530 5.7.0 Authentication required"
 CODE_AUTH_INVALID = "535 5.7.8 Authentication credentials invalid"
 CODE_AUTH_TEMPFAIL = "454 4.7.0 Temporary authentication failure"
+CODE_SHUTDOWN = "421 4.3.2 Server is shutting down"
 CODE_SEND_TEMPFAIL = "451 4.3.0 Exchange error, message not sent, try again later"
 
 
@@ -66,6 +69,11 @@ def _peer_str(peer: Any) -> str:
     if isinstance(peer, tuple) and len(peer) >= 2:
         return f"{peer[0]}:{peer[1]}"
     return str(peer)
+
+
+def _abort(proto: SMTP) -> None:
+    if isinstance(proto.transport, asyncio.Transport):
+        proto.transport.abort()
 
 
 def _pass_through(
@@ -156,6 +164,8 @@ class _Handler:
         address: str,
         mail_options: list[str],
     ) -> str:
+        if self.gateway.stopping:
+            return CODE_SHUTDOWN
         if not session.authenticated and not self.gateway.may_relay(session.peer):
             log.info("%s: MAIL refused without AUTH", _peer_str(session.peer))
             return CODE_AUTH_REQUIRED
@@ -164,6 +174,10 @@ class _Handler:
         return "250 OK"
 
     async def handle_DATA(self, server: SMTP, session: Session, envelope: Envelope) -> str:
+        with self.gateway.delivering(server):
+            return await self._deliver(session, envelope)
+
+    async def _deliver(self, session: Session, envelope: Envelope) -> str:
         gw = self.gateway
         peer = _peer_str(session.peer)
         raw = envelope.original_content
@@ -210,17 +224,23 @@ class SmtpServer:
         starttls: ssl_.SSLContext | None = None,
         hostname: str | None = None,
         auth_failure_delay: float = 1.0,
+        stop_grace: float = 30.0,
     ) -> None:
         self.cfg = cfg
         self.backend = backend
         self.resolver = resolver
         self.auth_failure_delay = auth_failure_delay
+        self.stop_grace = stop_grace
+        self.stopping = False
         # socket.getfqdn() (aiosmtpd's default) may block on DNS.
         self.hostname = hostname or socket.gethostname()
         self._ssl = ssl
         self._starttls = starttls
         self._server: asyncio.Server | None = None
         self._protocols: set[_GatewaySMTP] = set()
+        self._delivering: set[SMTP] = set()
+        self._no_delivery = asyncio.Event()  # set when _delivering is empty
+        self._no_delivery.set()
 
     def _make_protocol(self) -> _GatewaySMTP:
         return _GatewaySMTP(
@@ -234,7 +254,20 @@ class SmtpServer:
             loop=asyncio.get_running_loop(),
         )
 
+    @contextlib.contextmanager
+    def delivering(self, proto: SMTP) -> Generator[None, None, None]:
+        """Marks a connection as busy sending, so that `stop` waits for it."""
+        self._delivering.add(proto)
+        self._no_delivery.clear()
+        try:
+            yield
+        finally:
+            self._delivering.discard(proto)
+            if not self._delivering:
+                self._no_delivery.set()
+
     async def start(self) -> None:
+        self.stopping = False
         loop = asyncio.get_running_loop()
         self._server = await loop.create_server(
             self._make_protocol, self.cfg.listen, self.cfg.port, ssl=self._ssl
@@ -243,12 +276,26 @@ class SmtpServer:
             log.info("SMTP listening on %s:%d", host, port)
 
     async def stop(self) -> None:
+        """Close idle connections, and let messages being sent finish first.
+
+        A send that has reached Exchange cannot be cancelled. Dropping the
+        client before it gets its ``250`` would make it send the message again.
+        """
         if self._server is None:
             return
+        self.stopping = True
         self._server.close()
+        for proto in self._protocols - self._delivering:
+            _abort(proto)
+        if self._delivering:
+            log.info("waiting for %d message(s) being sent", len(self._delivering))
+            try:
+                await asyncio.wait_for(self._no_delivery.wait(), self.stop_grace)
+            except TimeoutError:
+                log.warning("%d message(s) still being sent, giving up", len(self._delivering))
+        # The replies are written by now: aiosmtpd pushes them as soon as handle_DATA returns.
         for proto in list(self._protocols):
-            if isinstance(proto.transport, asyncio.Transport):
-                proto.transport.abort()
+            _abort(proto)
         self._protocols.clear()
         await self._server.wait_closed()
         self._server = None

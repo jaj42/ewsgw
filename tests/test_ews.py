@@ -5,6 +5,8 @@ See `ews_stub` for what this can and cannot prove without a live Exchange.
 
 from __future__ import annotations
 
+import base64
+import logging
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -407,6 +409,22 @@ def test_check_logs_in(
     assert main(["-c", str(path), "--check"]) == EXIT_OK
     out = capsys.readouterr().out
     assert "login:   'me' (u1@WPROD) -> first.last@example.org (2 message(s) in inbox)" in out
+
+
+def test_check_debug_log(
+    tmp_path: Path, stub: StubEws, mailbox: StubMailbox, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """DEBUG shows what exchangelib detected, but no password or message XML."""
+    path = write_config(tmp_path, stub.url, ACCOUNT.format(pw="pw"))
+    assert main(["-c", str(path), "--check", "--log-level", "DEBUG"]) == EXIT_OK
+    err = capsys.readouterr().err
+    assert "Asking server for version info" in err
+    assert "Authorization" not in err
+    assert base64.b64encode(b"u1@WPROD:pw").decode() not in err
+    assert "Envelope" not in err
+    # NTLM tokens and header dumps stay off.
+    assert not logging.getLogger("spnego._ntlm").isEnabledFor(logging.DEBUG)
+    assert not logging.getLogger("exchangelib.util.xml").isEnabledFor(logging.DEBUG)
 
 
 def test_check_login_refused(

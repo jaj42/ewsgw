@@ -74,10 +74,13 @@ def setup_logging(level: str) -> None:
         stream=sys.stderr,
         force=True,
     )
-    # exchangelib/requests are very chatty at DEBUG; keep them one notch quieter.
+    # At DEBUG, exchangelib logs the auth type and server version it detects. These
+    # loggers stay at INFO because they would leak secrets: exchangelib.util dumps
+    # request headers (Basic auth password) and message XML, spnego dumps NTLM tokens.
+    # urllib3 and requests_ntlm are only noisy.
     if level == "DEBUG":
-        for noisy in ("exchangelib", "urllib3", "requests_ntlm"):
-            logging.getLogger(noisy).setLevel(logging.INFO)
+        for name in ("exchangelib.util", "spnego", "urllib3", "requests_ntlm"):
+            logging.getLogger(name).setLevel(logging.INFO)
     # aiosmtpd logs every connection, command and peer at INFO; ewsgw.smtp logs what matters.
     if level != "DEBUG":
         logging.getLogger("mail.log").setLevel(logging.WARNING)

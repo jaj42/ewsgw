@@ -116,6 +116,25 @@ submission_relay_password = secret
 
 This is dovecot 2.3 syntax. In 2.4, use `protocols { submission = yes }` for the first line.
 
+## Live test
+
+`contrib/live_test.py` tests a running ewsgw over POP3 and SMTP with your real mailbox. It only needs Python,
+and reads one `LOGIN<TAB>PASSWORD` per line, or prompts on a terminal:
+
+```sh
+python3 contrib/live_test.py -c config.toml                      # prompts
+python3 contrib/live_test.py -c config.toml --retr < logins.txt
+```
+
+By default nothing is sent, deleted or marked read. Options:
+
+- `--retr` also fetches the newest message in full (skipped if `mark_read_on_retr` is on).
+- `--send-self` sends one small message to your own address. Add `--address` if the login is not an address.
+- `--negative` also tries a wrong password, once over POP3 and once over SMTP. This counts towards account lockout.
+
+The first `AUTH` logs in to Exchange and the second should reuse that session, so it should be much faster.
+Stop other POP3 clients during the test, or it may get `-ERR [IN-USE]`.
+
 ## Development
 
 ```sh

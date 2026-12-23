@@ -181,15 +181,21 @@ mode = "passthrough"     # passthrough | stored | both
    - `contrib/ewsgw.service`: system unit, `User=ewsgw`, install in `/opt/ewsgw`, config in `/etc/ewsgw`, sandboxed. Checked with `systemd-analyze verify` only, **not yet run as a service**.
    - The fdm, postfix and dovecot snippets in the README come from documentation and are **untested** (none of the three is installed on the dev machine).
    - `tests/test_server.py` includes an end-to-end test of the real process against `ews_stub` (fetch, send, SIGTERM and SIGINT).
-   - Live fetch, mark read, trash and send are now possible but still untested (step 7).
-7. `contrib/live_test.py`: read-only live test of a running ewsgw, for the target environment (Exchange cannot be reached from the dev machine). Run it next to `ewsgw --check -c config.toml --user LOGIN`.
+   - Live fetch, mark read, trash and send are now possible but still untested. The script of step 7 covers fetch and send, not mark read and trash.
+7. ✅ `contrib/live_test.py`: read-only live test of a running ewsgw, for the target environment (Exchange cannot be reached from the dev machine). Run it next to `ewsgw --check -c config.toml --user LOGIN`.
    - Reads credentials from stdin, so several login forms can be tried in one run (`userid@WPROD`, `WPROD\userid`, `first.last@aphp.fr`, a stored account name). One per line, `LOGIN<TAB>PASSWORD` (a single space is accepted when there is no tab), blank lines and `#` comments skipped. On a terminal it prompts instead (password via `getpass`). Passwords are never printed.
    - Reads `-c config.toml` for the POP3/SMTP host and ports (overridable with `--pop3 HOST:PORT` / `--smtp HOST:PORT`).
    - POP3, read-only: CAPA, USER/PASS, STAT, LIST, UIDL (checks UIDs are ≤ 70 characters and unique), TOP of the newest message, and with `--retr` a RETR of the newest message (checks TOP headers match the RETR headers, and reports LIST size vs real size). Never DELE; RSET then QUIT. Skips RETR with a warning if `pop3.mark_read_on_retr` is on.
    - SMTP, read-only: EHLO (AUTH advertised), AUTH PLAIN and AUTH LOGIN each on their own connection, MAIL FROM and RCPT TO the user's own address, then RSET and QUIT, without DATA. An opt-in `--send-self` sends one small test message to the user's own address, to check delivery and the Sent Items copy.
    - Opt-in `--negative`: a wrong password must give `-ERR [AUTH]` and `535`. Off by default, because failed logins count towards AD lockout.
    - Output: one PASS/FAIL line per check with timings (the first login vs a pooled one shows that the session pool works). Exit 1 if any check fails.
-   - Maybe: an `--auth ntlm|basic|auto` override for `ewsgw --check`, to compare auth types without editing the config.
+   - Done, but **not yet run against Exchange**: only against `FakeBackend` (`tests/test_live_test.py`) and the real process with `ews_stub`. Run it in the target environment, then record the results here.
+   - Standard library only, so it runs without the ewsgw package. It reads the TOML itself (host, ports, `mark_read_on_retr`, account addresses) and leaves validation to `ewsgw --check`. A `listen` of `0.0.0.0` or `::` is tested on loopback.
+   - Own small POP3 client, because `poplib` rejects lines over 2048 octets. AUTH is done by hand, because `smtplib.login` cannot send non-ASCII passwords.
+   - SMTP runs before POP3, so AUTH PLAIN (new Exchange session) and AUTH LOGIN (pooled) can be compared directly. If ewsgw already had a session for that login, both are fast.
+   - The gateway does not tell clients the resolved address. "Own address" is `--address`, else the account's address in the config, else the login if it is an address. Otherwise MAIL/RCPT use a placeholder (no DATA is sent) and `--send-self` fails, asking for `--address`. It sends once per address, and arrival is checked by hand.
+   - A refused login is not tried again (lockout). `--negative` runs once per run, after the first login that works, with a random password. Exit 2 on bad input or config.
+   - Not done, maybe later: an `--auth ntlm|basic|auto` override for `ewsgw --check`, to compare auth types without editing the config.
 8. Docker Compose support: `Dockerfile`, `compose.yaml`, `.dockerignore`, and a README section.
    - Base image: Astral's uv image (`ghcr.io/astral-sh/uv`, a slim Debian variant with Python), pinned to a uv and Python version. Pick the exact tag when implementing.
    - Build: `uv sync --locked --no-dev`, with the dependencies in their own layer (`--no-install-project` first, then the project), so that code changes don't reinstall them. Maybe multi-stage, so that the final image does not contain uv.
@@ -231,6 +237,6 @@ Not part of steps 1–8. Each one is a new front end in the registry plus a new 
 - Unit tests for config parsing errors and for the Bcc header injection.
 - Live test against Exchange:
   - `ewsgw --check -c config.toml` (stored accounts) or `ewsgw --check -c config.toml --user userid@WPROD` (passthrough) logs in and prints the resolved SMTP address and inbox count. With `--log-level DEBUG` exchangelib logs the server version and auth type it detected (`exchangelib.util` and `spnego` stay at INFO: they would log the Basic auth password, message XML and NTLM tokens). ✅ Passed 2026-12-23 with `userid@WPROD` and with the email address.
-  - `python -m poplib`-style script, or `fdm -kv -a ewsgw fetch` with `keep` so nothing is deleted at first.
+  - `contrib/live_test.py -c config.toml --retr` (step 7), then `--send-self`. Then `fdm -kv -a ewsgw fetch` with `keep` so nothing is deleted at first.
   - `swaks --server 127.0.0.1:1025 --auth PLAIN --au userid@WPROD --to self@…` and check the message arrives and shows up in Sent Items.
 - Run alongside davmail on different ports before switching FDM over.

@@ -190,9 +190,20 @@ mode = "passthrough"     # passthrough | stored | both
    - Opt-in `--negative`: a wrong password must give `-ERR [AUTH]` and `535`. Off by default, because failed logins count towards AD lockout.
    - Output: one PASS/FAIL line per check with timings (the first login vs a pooled one shows that the session pool works). Exit 1 if any check fails.
    - Maybe: an `--auth ntlm|basic|auto` override for `ewsgw --check`, to compare auth types without editing the config.
+8. Docker Compose support: `Dockerfile`, `compose.yaml`, `.dockerignore`, and a README section.
+   - Base image: Astral's uv image (`ghcr.io/astral-sh/uv`, a slim Debian variant with Python), pinned to a uv and Python version. Pick the exact tag when implementing.
+   - Build: `uv sync --locked --no-dev`, with the dependencies in their own layer (`--no-install-project` first, then the project), so that code changes don't reinstall them. Maybe multi-stage, so that the final image does not contain uv.
+   - Run as a non-root user, and start `.venv/bin/ewsgw` directly rather than through `uv run`, so that it receives SIGTERM.
+   - `init: true`: as PID 1, the process would ignore the second signal (the kernel does not apply default signal actions to PID 1). `stop_grace_period: 60s`: Compose's default of 10 s is shorter than the 30 s given to messages being sent.
+   - Config mounted read-only. Passwords through Compose `secrets` (`/run/secrets/...`) with the existing `*_password_file` keys, so no code change is needed. The files must be readable by the container user.
+   - Listeners: inside the container they must listen on `0.0.0.0`, so publish the ports on the host's loopback only (`127.0.0.1:1110:1110`, `127.0.0.1:1025:1025`), because there is no TLS yet.
+   - `smtp.allow_unauthenticated_from`: clients on the host may appear with the Docker bridge address instead of `127.0.0.1`. Check this and document it. Allowing the bridge network lets every container on it send mail.
+   - `.dockerignore` must exclude `resources/` (personal davmail config), `config.toml`, `.git` and `.venv`.
+   - Optional: a `healthcheck` that connects to the POP3 port with Python and reads the `+OK` banner, without logging in.
+   - Check: `docker compose config`, a build, a run against `ews_stub`, and `docker compose stop` during a send. Then `docker compose run --rm ewsgw --check` against Exchange from the target environment.
 
 ## Later (nice to have)
-Not part of steps 1–6. Each one is a new front end in the registry plus a new backend Protocol. POP3/SMTP stay untouched.
+Not part of steps 1–8. Each one is a new front end in the registry plus a new backend Protocol. POP3/SMTP stay untouched.
 
 ### LDAP front end
 - Address-book lookups (GAL) for mail clients. Adds `search_people()` to the backend, using EWS ResolveNames (`Protocol.resolve_names`).

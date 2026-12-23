@@ -27,6 +27,7 @@ What I checked: the davmail POP3/SMTP code (`davmail/pop/PopConnection.java`, `d
 ```
 pyproject.toml            # [project.scripts] ewsgw = "ewsgw.cli:main"
 config.example.toml
+Dockerfile, compose.yaml, .dockerignore
 contrib/ewsgw.service     # systemd unit
 src/ewsgw/
   cli.py                  # argparse: -c/--config, --check (validate config + test login); logging setup
@@ -196,17 +197,24 @@ mode = "passthrough"     # passthrough | stored | both
    - The gateway does not tell clients the resolved address. "Own address" is `--address`, else the account's address in the config, else the login if it is an address. Otherwise MAIL/RCPT use a placeholder (no DATA is sent) and `--send-self` fails, asking for `--address`. It sends once per address, and arrival is checked by hand.
    - A refused login is not tried again (lockout). `--negative` runs once per run, after the first login that works, with a random password. Exit 2 on bad input or config.
    - Not done, maybe later: an `--auth ntlm|basic|auto` override for `ewsgw --check`, to compare auth types without editing the config.
-8. Docker Compose support: `Dockerfile`, `compose.yaml`, `.dockerignore`, and a README section.
-   - Base image: Astral's uv image (`ghcr.io/astral-sh/uv`, a slim Debian variant with Python), pinned to a uv and Python version. Pick the exact tag when implementing.
-   - Build: `uv sync --locked --no-dev`, with the dependencies in their own layer (`--no-install-project` first, then the project), so that code changes don't reinstall them. Maybe multi-stage, so that the final image does not contain uv.
-   - Run as a non-root user, and start `.venv/bin/ewsgw` directly rather than through `uv run`, so that it receives SIGTERM.
-   - `init: true`: as PID 1, the process would ignore the second signal (the kernel does not apply default signal actions to PID 1). `stop_grace_period: 60s`: Compose's default of 10 s is shorter than the 30 s given to messages being sent.
-   - Config mounted read-only. Passwords through Compose `secrets` (`/run/secrets/...`) with the existing `*_password_file` keys, so no code change is needed. The files must be readable by the container user.
-   - Listeners: inside the container they must listen on `0.0.0.0`, so publish the ports on the host's loopback only (`127.0.0.1:1110:1110`, `127.0.0.1:1025:1025`), because there is no TLS yet.
-   - `smtp.allow_unauthenticated_from`: clients on the host may appear with the Docker bridge address instead of `127.0.0.1`. Check this and document it. Allowing the bridge network lets every container on it send mail.
-   - `.dockerignore` must exclude `resources/` (personal davmail config), `config.toml`, `.git` and `.venv`.
-   - Optional: a `healthcheck` that connects to the POP3 port with Python and reads the `+OK` banner, without logging in.
-   - Check: `docker compose config`, a build, a run against `ews_stub`, and `docker compose stop` during a send. Then `docker compose run --rm ewsgw --check` against Exchange from the target environment.
+8. ✅ Docker Compose support: `Dockerfile`, `compose.yaml`, `.dockerignore`, and a README section.
+   - Done, but **not yet run against Exchange**: run `docker compose run --rm ewsgw --check --user LOGIN` in the target environment. Tested on the dev machine against `ews_stub`: `--check`, `contrib/live_test.py`, file secrets, health check, relay without AUTH.
+   - Two stages: `ghcr.io/astral-sh/uv:0.13.6-python3.15-trixie-slim` builds, `python:3.15-slim-trixie` runs (177 MB, no uv). Keep the Python and Debian versions of both the same.
+   - `docker compose stop` during a 14 s send: the client got `250` and the exit code was 0. A second SIGTERM kills the process (143).
+   - Host clients appear with the gateway address of the Docker network. The README pins the subnet and allows only the gateway.
+   - `.dockerignore` is an allowlist. Runs as 1000:1000 by default (`EWSGW_UID`/`EWSGW_GID`), so the password files can stay mode 600. Root file system read-only, no capabilities.
+   - Restart policy `unless-stopped`: unlike systemd, Docker cannot except exit code 2, so an invalid config makes it restart in a loop, with growing delays. Hence `--check` first.
+   - Original plan:
+     - Base image: Astral's uv image (`ghcr.io/astral-sh/uv`, a slim Debian variant with Python), pinned to a uv and Python version. Pick the exact tag when implementing.
+     - Build: `uv sync --locked --no-dev`, with the dependencies in their own layer (`--no-install-project` first, then the project), so that code changes don't reinstall them. Maybe multi-stage, so that the final image does not contain uv.
+     - Run as a non-root user, and start `.venv/bin/ewsgw` directly rather than through `uv run`, so that it receives SIGTERM.
+     - `init: true`: as PID 1, the process would ignore the second signal (the kernel does not apply default signal actions to PID 1). `stop_grace_period: 60s`: Compose's default of 10 s is shorter than the 30 s given to messages being sent.
+     - Config mounted read-only. Passwords through Compose `secrets` (`/run/secrets/...`) with the existing `*_password_file` keys, so no code change is needed. The files must be readable by the container user.
+     - Listeners: inside the container they must listen on `0.0.0.0`, so publish the ports on the host's loopback only (`127.0.0.1:1110:1110`, `127.0.0.1:1025:1025`), because there is no TLS yet.
+     - `smtp.allow_unauthenticated_from`: clients on the host may appear with the Docker bridge address instead of `127.0.0.1`. Check this and document it. Allowing the bridge network lets every container on it send mail.
+     - `.dockerignore` must exclude `resources/` (personal davmail config), `config.toml`, `.git` and `.venv`.
+     - Optional: a `healthcheck` that connects to the POP3 port with Python and reads the `+OK` banner, without logging in.
+     - Check: `docker compose config`, a build, a run against `ews_stub`, and `docker compose stop` during a send. Then `docker compose run --rm ewsgw --check` against Exchange from the target environment.
 
 ## Later (nice to have)
 Not part of steps 1–8. Each one is a new front end in the registry plus a new backend Protocol. POP3/SMTP stay untouched.

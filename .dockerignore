@@ -1,0 +1,8 @@
+# Only what the build needs, so that no config, password file or mail setting gets into an image.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src
+**/__pycache__
+**/*.py[cod]

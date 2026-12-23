@@ -51,6 +51,48 @@ POP3 sessions are closed without applying their deletions.
 
 Exit codes: 0 = stopped normally, 1 = error (for example, a port in use), 2 = invalid configuration.
 
+## Run with Docker Compose
+
+`compose.yaml` builds the image and publishes both ports on `127.0.0.1` of the host. In the directory of
+this README:
+
+```sh
+install -m 600 config.example.toml config.toml         # then edit it, see below
+docker compose build
+docker compose run --rm ewsgw --check --user userid@WPROD
+docker compose up -d
+docker compose logs -f
+```
+
+- In `config.toml`, set `listen = "0.0.0.0"` in `[pop3]` and `[smtp]`, and keep the ports 1110 and 1025. To
+  use other ports on the host, change `ports` in `compose.yaml`.
+- The container runs as user 1000:1000, which must be able to read `config.toml` and the password files. If
+  your user is different, put `EWSGW_UID=…` and `EWSGW_GID=…` in `.env`.
+- After editing `config.toml`: `docker compose restart`. After updating ewsgw: `docker compose up -d --build`.
+- The health check uses POP3. Change or remove it if you disable `[pop3]`.
+
+For stored accounts, put each password in a file in `secrets/` (mode 600; git ignores this directory),
+uncomment both `secrets` parts of `compose.yaml`, and point the account to the file:
+
+```toml
+exchange_password_file = "/run/secrets/exchange_password"
+```
+
+To send without AUTH, `127.0.0.1` does not work in `allow_unauthenticated_from`: clients on the host appear
+with the gateway address of the Docker network. Give that network a fixed subnet, at the end of `compose.yaml`:
+
+```yaml
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.25.0/24
+          gateway: 172.30.25.1
+```
+
+and allow the gateway only: `allow_unauthenticated_from = ["172.30.25.1"]`. Every program on the host can then
+send as `default_account`. Allowing the whole subnet would also include every container on that network.
+
 ## Client configuration
 
 These snippets have not been tested against ewsgw yet.

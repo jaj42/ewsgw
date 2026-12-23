@@ -2,6 +2,8 @@
 resources/
 # local config may hold secrets
 config.toml
+secrets/
+.env
 __pycache__/
 *.py[cod]
 .venv/

@@ -1,0 +1,52 @@
+# See "Run with Docker Compose" in README.md. config.toml must have listen = "0.0.0.0" in [pop3]
+# and [smtp]: 127.0.0.1 inside the container cannot be reached from outside it.
+services:
+  ewsgw:
+    build: .
+    image: ewsgw
+    restart: unless-stopped
+    # Must be able to read config.toml and the secrets. Set these in .env if you are not 1000:1000.
+    user: "${EWSGW_UID:-1000}:${EWSGW_GID:-1000}"
+    # ewsgw must not be PID 1: there, a second stop signal would not kill it.
+    init: true
+    # On stop, messages being sent get 30 s to finish. Compose's default is to kill after 10 s.
+    stop_grace_period: 60s
+    # There is no TLS yet, so publish on the loopback address of the host only.
+    ports:
+      - "127.0.0.1:1110:1110"
+      - "127.0.0.1:1025:1025"
+    volumes:
+      - type: bind
+        source: ./config.toml
+        target: /etc/ewsgw/config.toml
+        read_only: true
+        bind:
+          create_host_path: false   # a missing file is an error, not a new directory
+    # For stored accounts, with exchange_password_file = "/run/secrets/exchange_password":
+    # secrets:
+    #   - exchange_password
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Reads the POP3 banner, without logging in. Remove or adapt it if [pop3] is disabled.
+    healthcheck:
+      test:
+        - CMD
+        - /app/.venv/bin/python
+        - -c
+        - |
+          import socket
+          with socket.create_connection(("127.0.0.1", 1110), 5) as s:
+              assert s.recv(3) == b"+OK"
+              s.sendall(b"QUIT\r\n")
+      interval: 60s
+      timeout: 10s
+      start_period: 15s
+
+# secrets:
+#   exchange_password:
+#     file: ./secrets/exchange_password
